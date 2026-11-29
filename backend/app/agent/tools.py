@@ -24,6 +24,7 @@ from app.services import CalendarService
 from .app_map import MODULES, RELATIONS
 from .mail_reader import EmailSummary, MailError, MailReader, MailSearch
 from .registry import READ, SENSITIVE, WRITE, AgentRun, AgentToolRegistry, PermissionPolicy
+from .email_tasks import EmailTaskWatcher, TaskAnalyzer
 from .schedule_changes import Analyzer, ScheduleWatcher
 from .schema import ToolArgs
 from .store import AgentStore, StoreError
@@ -236,6 +237,20 @@ class ScheduleChangeIdArgs(ToolArgs):
     change_id: int
 
 
+class ScanEmailTasksArgs(ToolArgs):
+    days: int | None = Field(default=None, description="Ancienneté max des emails à analyser (défaut 14 jours).")
+
+
+class ListEmailTasksArgs(ToolArgs):
+    status: Literal["created", "needs_confirmation", "ignored", "duplicate", "dismissed", "failed"] | None = None
+    unseen_only: bool | None = None
+    limit: int | None = None
+
+
+class EmailTaskIdArgs(ToolArgs):
+    detection_id: int
+
+
 # ------------------------------------------------------------ field models
 
 
@@ -247,6 +262,8 @@ class TaskFields(ToolArgs):
     done: bool | None = None
     instructions: str | None = None
     estimated_time: str | None = None
+    due_at: dt.datetime | None = Field(default=None, description="Échéance précise (ISO-8601).")
+    source_email_uid: int | None = Field(default=None, description="UID de l'email d'origine.")
 
 
 class AssociationFields(ToolArgs):
@@ -1143,6 +1160,7 @@ def create_agent_registry(
     policy: PermissionPolicy | None = None,
     *,
     analyzer: Analyzer | None = None,
+    task_analyzer: TaskAnalyzer | None = None,
     profile: str = "",
 ) -> AgentToolRegistry:
     run = AgentRun()
@@ -1172,6 +1190,43 @@ def create_agent_registry(
                  summary=lambda a: f"Appliquer au planning le changement n°{a.get('change_id')}" + (f" sur le cours n°{a['event_id']}" if a.get("event_id") else ""))
     registry.add("revert_schedule_change", "Annule un changement appliqué et restaure le cours tel qu'il était.", ScheduleChangeIdArgs, schedule.revert, level=WRITE)
     registry.add("dismiss_schedule_change", "Rejette un changement en attente (il ne sera pas appliqué).", ScheduleChangeIdArgs, schedule.dismiss, level=WRITE)
+
+    task_watcher = EmailTaskWatcher(store, mail, task_analyzer, timezone, profile=profile)
+    registry.task_watcher = task_watcher  # type: ignore[attr-defined]
+
+    async def scan_tasks(ctx: ToolContext, args: ScanEmailTasksArgs) -> dict[str, Any]:
+        if task_watcher.analyzer is None:
+            raise ToolError("Analyse impossible : OPENAI_API_KEY n'est pas configurée.", code="configuration_error")
+        result = await task_watcher.scan(ctx.owner_id, days=_limit(args.days, 14, 60))
+        if result.get("error"):
+            raise ToolError(result["error"], code="mail_error")
+        return result
+
+    def list_tasks(ctx: ToolContext, args: ListEmailTasksArgs) -> dict[str, Any]:
+        rows = task_watcher.detections(ctx.owner_id, status=args.status, unseen_only=bool(args.unseen_only), limit=_limit(args.limit, 30, 200))
+        return {"count": len(rows), "detections": rows}
+
+    def create_from_email(ctx: ToolContext, args: EmailTaskIdArgs) -> dict[str, Any]:
+        try:
+            return {"created": True, "detection": task_watcher.create_from_detection(ctx.owner_id, args.detection_id)}
+        except LookupError as error:
+            raise ToolError(str(error), code="not_found") from error
+        except ValueError as error:
+            raise ToolError(str(error), code="invalid_arguments") from error
+
+    def dismiss_task(ctx: ToolContext, args: EmailTaskIdArgs) -> dict[str, Any]:
+        try:
+            return {"dismissed": True, "detection": task_watcher.dismiss(ctx.owner_id, args.detection_id)}
+        except LookupError as error:
+            raise ToolError(str(error), code="not_found") from error
+        except ValueError as error:
+            raise ToolError(str(error), code="invalid_arguments") from error
+
+    registry.add("scan_email_tasks", "Analyse les nouveaux emails et crée automatiquement les tâches à faire (devoirs, rendus, inscriptions, formulaires, documents, paiements, réponses attendues), avec échéance et email source. Les cas incertains attendent une confirmation.", ScanEmailTasksArgs, scan_tasks, level=WRITE)
+    registry.add("list_email_tasks", "Liste les tâches détectées dans les emails (créées, en attente, ignorées, doublons) avec l'email source et la citation.", ListEmailTasksArgs, list_tasks, level=READ)
+    registry.add("create_task_from_email", "Crée la tâche d'une détection en attente (après confirmation de l'utilisateur).", EmailTaskIdArgs, create_from_email, level=SENSITIVE,
+                 summary=lambda a: f"Créer la tâche détectée n°{a.get('detection_id')}")
+    registry.add("dismiss_email_task", "Rejette une tâche détectée en attente.", EmailTaskIdArgs, dismiss_task, level=WRITE)
 
     add = registry.add
     add("search_global", "Recherche dans toute l'application : tâches, événements associatifs, calendrier, emails, catégories, brouillons, modules.", SearchGlobalArgs, kit.search_global, level=READ)

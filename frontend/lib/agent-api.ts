@@ -71,6 +71,23 @@ export type ScheduleChange = {
     seen_at: string | null;
 };
 
+export type EmailTaskDetection = {
+    id: number;
+    kind: string;
+    label: string;
+    status: "created" | "needs_confirmation" | "ignored" | "duplicate" | "dismissed" | "failed";
+    status_label: string;
+    title: string;
+    due_at: string | null;
+    email_subject: string;
+    email_from: string;
+    evidence: string;
+    explanation: string;
+    task_id: number | null;
+    pending_action_id: string | null;
+    seen_at: string | null;
+};
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const response = await fetch(`/api/agent/${path}`, {
         ...init,
@@ -122,6 +139,16 @@ export const agentApi = {
         request<unknown>(`schedule-changes/${id}/dismiss`, {method: "POST", body: "{}"}),
     revertScheduleChange: (id: number) =>
         request<unknown>(`schedule-changes/${id}/revert`, {method: "POST", body: "{}"}),
+    emailTasks: (unseen = true) => request<EmailTaskDetection[]>(`email-tasks?unseen=${unseen}`),
+    markEmailTasksSeen: (ids: number[]) =>
+        request<{ marked: number }>("email-tasks/seen", {method: "POST", body: JSON.stringify({ids})}),
+    scanEmailTasks: () =>
+        request<{ emails_examined: number; tasks_detected: number; by_status: Record<string, number>; errors: string[] }>(
+            "email-tasks/scan",
+            {method: "POST", body: "{}"}
+        ),
+    dismissEmailTask: (id: number) =>
+        request<unknown>(`email-tasks/${id}/dismiss`, {method: "POST", body: "{}"}),
     associationEvents: () => request<AgentAssociationEvent[]>("association-events"),
     createAssociationEvent: (event: Omit<AgentAssociationEvent, "id" | "in_planning" | "source_email_uid">) =>
         request<AgentAssociationEvent>("association-events", {

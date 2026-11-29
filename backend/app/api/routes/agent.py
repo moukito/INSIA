@@ -40,18 +40,25 @@ def get_schedule_analyzer(settings: Annotated[Settings, Depends(get_settings)]):
     return schedule_analyzer_from_settings(settings)
 
 
+def get_task_analyzer(settings: Annotated[Settings, Depends(get_settings)]):
+    from app.agent.service import task_analyzer_from_settings
+
+    return task_analyzer_from_settings(settings)
+
+
 def get_agent_registry(
     settings: Annotated[Settings, Depends(get_settings)],
     store: Annotated[AgentStore, Depends(get_agent_store)],
     mail: Annotated[MailReader, Depends(get_mail_reader)],
     calendar: Annotated[CalendarService, Depends(get_service)],
     analyzer: Annotated[Any, Depends(get_schedule_analyzer)],
+    task_analyzer: Annotated[Any, Depends(get_task_analyzer)],
 ) -> AgentToolRegistry:
     from app.agent.service import student_profile_from_environment
 
     return create_agent_registry(
         store, mail, calendar, settings.timezone,
-        analyzer=analyzer, profile=student_profile_from_environment(),
+        analyzer=analyzer, task_analyzer=task_analyzer, profile=student_profile_from_environment(),
     )
 
 
@@ -183,6 +190,27 @@ async def schedule_change_action(change_id: int, action: str, owner: Owner, regi
     if action not in tools:
         raise HTTPException(status_code=404, detail="Action inconnue")
     return await _tool(registry, owner, tools[action], {"change_id": change_id})
+
+
+@router.get("/email-tasks")
+def email_tasks(owner: Owner, registry: Registry, unseen: bool = False, limit: int = 30) -> list[dict[str, Any]]:
+    """Notifications: tasks detected in emails."""
+    return registry.task_watcher.detections(owner, unseen_only=unseen, limit=max(1, min(limit, 200)))  # type: ignore[attr-defined]
+
+
+@router.post("/email-tasks/seen")
+def email_tasks_seen(payload: SeenRequest, owner: Owner, registry: Registry) -> dict[str, int]:
+    return {"marked": registry.task_watcher.mark_seen(owner, payload.ids)}  # type: ignore[attr-defined]
+
+
+@router.post("/email-tasks/scan")
+async def email_tasks_scan(owner: Owner, registry: Registry) -> Any:
+    return await _tool(registry, owner, "scan_email_tasks", {"days": None})
+
+
+@router.post("/email-tasks/{detection_id}/dismiss")
+async def email_task_dismiss(detection_id: int, owner: Owner, registry: Registry) -> Any:
+    return await _tool(registry, owner, "dismiss_email_task", {"detection_id": detection_id})
 
 
 @router.get("/{module}")

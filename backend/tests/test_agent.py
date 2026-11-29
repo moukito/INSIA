@@ -31,6 +31,7 @@ pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="TEST_DATABASE_URL not 
 TZ = ZoneInfo("Europe/Paris")
 AGENT_TABLES = [
     "agent_schedule_changes", "agent_processed_emails", "agent_mail_cursor",
+    "agent_email_tasks", "agent_task_processed_emails", "agent_task_cursor",
     "agent_tasks", "agent_association_events", "agent_email_categories", "agent_email_meta",
     "agent_email_drafts", "agent_action_log", "agent_pending_actions",
 ]
@@ -158,6 +159,7 @@ EXPECTED_TOOLS = {
     "calendar_delete_event", "calendar_import_ics", "calendar_sync",
     "scan_schedule_changes", "list_schedule_changes", "explain_schedule_change", "get_course_status",
     "apply_schedule_change", "revert_schedule_change", "dismiss_schedule_change",
+    "scan_email_tasks", "list_email_tasks", "create_task_from_email", "dismiss_email_task",
 }
 
 

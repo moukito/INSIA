@@ -35,7 +35,10 @@ SYSTEM_CATEGORIES: list[tuple[str, str, str]] = [
     ("autre", "Autres", "slate"),
 ]
 
-TASK_FIELDS = ("title", "course", "due", "priority", "done", "instructions", "estimated_time")
+TASK_FIELDS = (
+    "title", "course", "due", "priority", "done", "instructions", "estimated_time",
+    "due_at", "source_email_uid",
+)
 ASSOCIATION_FIELDS = (
     "title", "association", "event_date", "event_time", "place", "category",
     "description", "source_email_uid", "in_planning",
@@ -183,6 +186,45 @@ CREATE TABLE IF NOT EXISTS agent_mail_cursor (
     last_uid BIGINT NOT NULL DEFAULT 0,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS due_at TIMESTAMPTZ;
+ALTER TABLE agent_tasks ADD COLUMN IF NOT EXISTS source_email_uid BIGINT;
+CREATE TABLE IF NOT EXISTS agent_email_tasks (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    owner_id BIGINT NOT NULL,
+    email_uid BIGINT,
+    email_message_id TEXT NOT NULL DEFAULT '',
+    email_subject TEXT NOT NULL DEFAULT '',
+    email_from TEXT NOT NULL DEFAULT '',
+    email_date TIMESTAMPTZ,
+    kind TEXT NOT NULL DEFAULT 'autre',
+    status TEXT NOT NULL,
+    title TEXT NOT NULL,
+    proposed JSONB NOT NULL DEFAULT '{}',
+    due_at TIMESTAMPTZ,
+    confidence REAL NOT NULL DEFAULT 0,
+    evidence TEXT NOT NULL DEFAULT '',
+    explanation TEXT NOT NULL DEFAULT '',
+    task_id BIGINT,
+    pending_action_id TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    seen_at TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS agent_task_processed_emails (
+    owner_id BIGINT NOT NULL,
+    uid BIGINT NOT NULL,
+    message_id TEXT NOT NULL DEFAULT '',
+    content_hash TEXT NOT NULL DEFAULT '',
+    outcome TEXT NOT NULL,
+    processed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (owner_id, uid)
+);
+CREATE TABLE IF NOT EXISTS agent_task_cursor (
+    owner_id BIGINT PRIMARY KEY,
+    last_uid BIGINT NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS agent_email_tasks_owner ON agent_email_tasks (owner_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS agent_schedule_changes_owner ON agent_schedule_changes (owner_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS agent_email_meta_category ON agent_email_meta (owner_id, category_slug);
 CREATE INDEX IF NOT EXISTS agent_action_log_owner ON agent_action_log (owner_id, created_at DESC);

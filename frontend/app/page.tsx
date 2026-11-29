@@ -48,6 +48,7 @@ import { FormattedEmailBody } from "@/components/FormattedEmailBody";
 import { OrientationView } from "@/components/OrientationView";
 import { CalendarView } from "@/components/CalendarView";
 import { ScheduleChangeNotifications } from "@/components/ScheduleChangeNotifications";
+import { EmailTaskNotifications } from "@/components/EmailTaskNotifications";
 import { CalendarEvent, fetchCalendarEvents } from "@/lib/calendar-api";
 import { AssociationEvent, REAL_ASSOCIATION_EVENTS } from "@/lib/association-events";
 import { CURRENT_USER, getDeptFilterLabel, getDeptShortLabel, getPromoDisplay } from "@/lib/user-profile";
@@ -306,6 +307,9 @@ export default function DashboardPage() {
   const [todayEvents, setTodayEvents] = useState<CalendarEvent[]>([]);
   // Incrémenté quand l'agent modifie le planning (changement de cours reçu par email)
   const [planningVersion, setPlanningVersion] = useState(0);
+  // Incrémenté quand des tâches sont créées depuis les emails
+  const [tasksVersion, setTasksVersion] = useState(0);
+  const reloadTasks = useCallback(() => setTasksVersion((v) => v + 1), []);
   const [calendarPreviewError, setCalendarPreviewError] = useState("");
 
   function showToast(msg: string) {
@@ -392,7 +396,7 @@ export default function DashboardPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [tasksVersion]);
 
   useEffect(() => {
     const start = new Date();
@@ -1171,6 +1175,12 @@ export default function DashboardPage() {
         </header>
 
         <div className="mx-auto max-w-[1500px] space-y-7 p-4 sm:p-8">
+          {(activeNav === "Tableau de bord" || activeNav === "Mes tâches") && (
+            <EmailTaskNotifications
+              onOpenTasks={() => setActiveNav("Mes tâches")}
+              onTasksChanged={reloadTasks}
+            />
+          )}
           {(activeNav === "Tableau de bord" || activeNav === "Mon planning") && (
             <ScheduleChangeNotifications
               onOpenPlanning={() => setActiveNav("Mon planning")}

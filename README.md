@@ -170,6 +170,20 @@ sont réappliqués et les anciens créneaux en doublon sont supprimés. Si le
 planning ne contient aucun cours importé, aucun email n'est consommé.
 `STUDENT_PROFILE` (ex. `3TC, groupe B`) aide à savoir si un email te concerne.
 
+### Tâches créées automatiquement depuis les emails
+
+`backend/app/agent/email_tasks.py` analyse aussi les nouveaux emails (même
+boucle, et boutons « Chercher des tâches dans mes emails » dans le tableau de
+bord ou « Mes tâches ») pour créer les actions à faire : devoirs et rendus,
+inscriptions, formulaires, documents à signer ou fournir, paiements, réponses
+attendues, préparations. Chaque tâche reçoit une échéance, une priorité
+(`Urgent` si l'échéance tombe dans moins de 48 h), une matière, des consignes,
+ainsi que l'email source et la citation qui la justifie. Une tâche est créée
+automatiquement seulement si l'action est obligatoire, te concerne, n'est pas
+passée et n'existe pas déjà. Les rappels, les transferts et les nouveaux scans
+ne créent jamais de doublon. Les cas incertains apparaissent en notification
+avec les boutons « Créer la tâche » et « Ignorer ».
+
 Tests de l'agent (base PostgreSQL dédiée, boîte mail simulée) :
 
 ```powershell

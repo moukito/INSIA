@@ -40,8 +40,21 @@ async def _scan_once(owner_id: int) -> None:
         settings.timezone,
         profile=student_profile_from_environment(),
     )
-    result = await watcher.scan(owner_id)
-    logger.info("Schedule watch: %s", {k: result.get(k) for k in ("emails_examined", "by_status", "errors", "error")})
+    try:
+        result = await watcher.scan(owner_id)
+        logger.info("Schedule watch: %s", {k: result.get(k) for k in ("emails_examined", "by_status", "errors", "error")})
+    except Exception:
+        logger.exception("Schedule watch failed")
+
+    from .email_tasks import EmailTaskWatcher
+    from .service import task_analyzer_from_settings
+
+    tasks = EmailTaskWatcher(
+        watcher.store, watcher.mail, task_analyzer_from_settings(settings), settings.timezone,
+        profile=student_profile_from_environment(),
+    )
+    result = await tasks.scan(owner_id)
+    logger.info("Task watch: %s", {k: result.get(k) for k in ("emails_examined", "by_status", "errors", "error")})
 
 
 async def watch_forever() -> None:

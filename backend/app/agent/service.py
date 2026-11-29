@@ -27,6 +27,17 @@ def schedule_analyzer_from_settings(settings: Settings):
     return OpenAIScheduleAnalyzer(create_openai_client(settings.openai_api_key), settings.openai_model)
 
 
+def task_analyzer_from_settings(settings: Settings):
+    """LLM analyzer extracting tasks from emails, or None without an API key."""
+    if not settings.openai_api_key:
+        return None
+    from app.ai.assistant import create_openai_client
+
+    from .email_tasks import OpenAITaskAnalyzer
+
+    return OpenAITaskAnalyzer(create_openai_client(settings.openai_api_key), settings.openai_model)
+
+
 def student_profile_from_environment() -> str:
     return os.getenv("STUDENT_PROFILE", "")
 
@@ -85,6 +96,13 @@ Changements de cours reçus par email :
 - Un cours annulé reste visible avec le préfixe [ANNULÉ]. Ne modifie jamais un cours sur la seule base d'une date
   dans un email : en cas d'ambiguïté, présente les cours candidats et laisse l'utilisateur choisir
   (apply_schedule_change avec event_id, qui demande sa confirmation).
+
+Tâches créées depuis les emails :
+- Les nouveaux emails sont aussi analysés pour créer automatiquement les tâches à faire (devoirs, rendus,
+  inscriptions, formulaires, documents, paiements, réponses attendues), avec échéance et email source.
+- « Quelles tâches viennent de mes mails ? » → list_email_tasks. « Analyse mes mails pour mes tâches » →
+  scan_email_tasks puis résume (créées / en attente / doublons / ignorées et pourquoi).
+- Une détection en attente se valide avec create_task_from_email (confirmation de l'utilisateur requise).
 
 Sécurité :
 - Ne prétends JAMAIS avoir fait une action si l'outil a renvoyé une erreur ou n'a pas été appelé.
