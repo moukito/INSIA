@@ -22,10 +22,15 @@ import {
     X,
 } from "lucide-react";
 import {ChatMessage, sendAssistantHistory} from "@/lib/assistant-api";
+import {agentApi, AgentNavigation, PendingConfirmation} from "@/lib/agent-api";
 
 type DisplayMessage = ChatMessage & {
     toolCalls?: string[];
+    confirmations?: PendingConfirmation[];
+    navigation?: AgentNavigation | null;
 };
+
+type ConfirmationState = { status: "pending" | "running" | "done" | "cancelled" | "error"; message?: string };
 
 const navigation = [
     {label: "Tableau de bord", icon: LayoutDashboard, href: "/"},
@@ -48,10 +53,86 @@ function AssistantContent() {
     const processedMessage = useRef("");
     const loadingRef = useRef(false);
     const bottomRef = useRef<HTMLDivElement>(null);
+    const [confirmationStates, setConfirmationStates] = useState<Record<string, ConfirmationState>>({});
+    const [earlierPending, setEarlierPending] = useState<PendingConfirmation[]>([]);
 
     useEffect(() => {
         bottomRef.current?.scrollIntoView({behavior: "smooth"});
     }, [messages, loading]);
+
+    // Actions sensibles restées en attente (ex. après un rechargement de la page)
+    useEffect(() => {
+        agentApi.pending().then(setEarlierPending).catch(() => setEarlierPending([]));
+    }, []);
+
+    async function resolveConfirmation(id: string, confirm: boolean) {
+        setConfirmationStates((current) => ({...current, [id]: {status: "running"}}));
+        try {
+            const result = confirm ? await agentApi.confirm(id) : await agentApi.cancel(id);
+            setConfirmationStates((current) => ({
+                ...current,
+                [id]: {
+                    status: confirm ? "done" : "cancelled",
+                    message: confirm ? `Effectué : ${result.summary}` : `Annulé : ${result.summary}`,
+                },
+            }));
+        } catch (resolveError) {
+            setConfirmationStates((current) => ({
+                ...current,
+                [id]: {
+                    status: "error",
+                    message: resolveError instanceof Error ? resolveError.message : "Échec de l'action.",
+                },
+            }));
+        }
+    }
+
+    function renderConfirmation(confirmation: PendingConfirmation) {
+        const state = confirmationStates[confirmation.id] ?? {status: "pending"};
+        return (
+            <div
+                key={confirmation.id}
+                className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+            >
+                <p className="text-[11px] font-bold uppercase tracking-wide text-amber-700">
+                    Confirmation requise
+                </p>
+                <p className="mt-1">{confirmation.summary}</p>
+                {state.status === "pending" || state.status === "running" ? (
+                    <div className="mt-3 flex gap-2">
+                        <button
+                            type="button"
+                            disabled={state.status === "running"}
+                            onClick={() => void resolveConfirmation(confirmation.id, true)}
+                            className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                        >
+                            {state.status === "running" ? "En cours..." : "Confirmer"}
+                        </button>
+                        <button
+                            type="button"
+                            disabled={state.status === "running"}
+                            onClick={() => void resolveConfirmation(confirmation.id, false)}
+                            className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                        >
+                            Annuler
+                        </button>
+                    </div>
+                ) : (
+                    <p
+                        className={`mt-2 text-xs font-semibold ${
+                            state.status === "done"
+                                ? "text-emerald-700"
+                                : state.status === "error"
+                                    ? "text-red-700"
+                                    : "text-slate-600"
+                        }`}
+                    >
+                        {state.message}
+                    </p>
+                )}
+            </div>
+        );
+    }
 
     useEffect(() => {
         const initial = searchParams.get("message")?.trim();
@@ -89,6 +170,8 @@ function AssistantContent() {
                     role: "assistant",
                     content: response.text,
                     toolCalls: response.tool_calls,
+                    confirmations: response.confirmations ?? [],
+                    navigation: response.navigation ?? null,
                 },
             ]);
         } catch (requestError) {
@@ -207,7 +290,7 @@ function AssistantContent() {
                             <div>
                                 <h1 className="font-bold text-slate-900">Assistant étudiant</h1>
                                 <p className="mt-0.5 text-xs text-slate-500">
-                                    Planning, cours et vie étudiante
+                                    Agent connecté à tes emails, tâches, planning et associations
                                 </p>
                             </div>
                         </div>
@@ -221,12 +304,21 @@ function AssistantContent() {
                                     </div>
                                     <h2 className="text-lg font-bold">Comment puis-je t'aider ?</h2>
                                     <p className="mt-2 text-sm leading-6 text-slate-500">
-                                        Consulte ton planning ou demande-moi d'ajouter un événement.
+                                        Demande-moi par exemple : « Organise ma boîte mail », « Trouve les emails
+                                        auxquels je n'ai pas répondu », « Quels sont les éléments en attente ? ».
                                     </p>
                                 </div>
                             )}
 
                             <div className="space-y-5">
+                                {earlierPending.length > 0 && (
+                                    <div className="space-y-2">
+                                        <p className="text-xs font-semibold text-slate-500">
+                                            Actions en attente de ta confirmation
+                                        </p>
+                                        {earlierPending.map(renderConfirmation)}
+                                    </div>
+                                )}
                                 {messages.map((message, index) => (
                                     <div
                                         key={`${message.role}-${index}`}
@@ -263,6 +355,21 @@ function AssistantContent() {
                                                     </span>
                                                     ))}
                                                 </div>
+                                            )}
+                                            {(message.confirmations?.length ?? 0) > 0 && (
+                                                <div className="mt-3 space-y-2">
+                                                    {(message.confirmations ?? []).map(renderConfirmation)}
+                                                </div>
+                                            )}
+                                            {message.navigation && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => router.push(message.navigation!.url)}
+                                                    className="mt-3 inline-flex items-center gap-2 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100"
+                                                >
+                                                    <Compass size={14}/>
+                                                    Ouvrir « {message.navigation.label} »
+                                                </button>
                                             )}
                                         </div>
                                     </div>

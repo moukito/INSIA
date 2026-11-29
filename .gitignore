@@ -12,3 +12,5 @@ frontend/.next/
 frontend/out/
 frontend/.env*
 !frontend/.env.example
+
+__pycache__/

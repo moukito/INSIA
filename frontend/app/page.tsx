@@ -47,9 +47,73 @@ import { EmailViewerModal, EmailDetailData } from "@/components/EmailViewerModal
 import { FormattedEmailBody } from "@/components/FormattedEmailBody";
 import { OrientationView } from "@/components/OrientationView";
 import { CalendarView } from "@/components/CalendarView";
+import { ScheduleChangeNotifications } from "@/components/ScheduleChangeNotifications";
 import { CalendarEvent, fetchCalendarEvents } from "@/lib/calendar-api";
 import { AssociationEvent, REAL_ASSOCIATION_EVENTS } from "@/lib/association-events";
 import { CURRENT_USER, getDeptFilterLabel, getDeptShortLabel, getPromoDisplay } from "@/lib/user-profile";
+import { agentApi, AgentAssociationEvent, AgentTask } from "@/lib/agent-api";
+
+// Les événements stockés en base sont décalés pour ne pas entrer en collision
+// avec les identifiants de REAL_ASSOCIATION_EVENTS.
+const STORED_EVENT_OFFSET = 1_000_000;
+const ASSOCIATION_CATEGORIES: AssociationEvent["category"][] = [
+  "Soirée", "Sport", "Culture", "Solidarité", "Conférence", "Vie étudiante",
+];
+
+function fromAgentAssociationEvent(event: AgentAssociationEvent): AssociationEvent {
+  const d = event.event_date ? new Date(`${event.event_date}T12:00:00`) : null;
+  const valid = d !== null && !isNaN(d.getTime());
+  const label = valid
+    ? d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" })
+    : "Date à confirmer";
+  const category = ASSOCIATION_CATEGORIES.includes(event.category as AssociationEvent["category"])
+    ? (event.category as AssociationEvent["category"])
+    : "Vie étudiante";
+  return {
+    id: STORED_EVENT_OFFSET + event.id,
+    emailId: event.source_email_uid ?? 0,
+    title: event.title,
+    association: event.association || "Association",
+    date: label.charAt(0).toUpperCase() + label.slice(1),
+    fullDate: valid ? d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", year: "numeric" }) : label,
+    day: valid ? String(d.getDate()).padStart(2, "0") : "--",
+    month: valid ? d.toLocaleDateString("fr-FR", { month: "short" }).toUpperCase() : "",
+    time: event.event_time || "Horaire à confirmer",
+    place: event.place || "Campus INSA Lyon",
+    category,
+    badge: event.source_email_uid ? "Extrait d'un email" : "Ajout étudiant",
+    sourceSubject: event.source_email_uid ? `Email #${event.source_email_uid}` : "Ajout manuel",
+    description: event.description || "Événement associatif.",
+    color: "bg-indigo-100 text-indigo-700 border-indigo-200",
+  };
+}
+
+const TASKS_SEEDED_KEY = "insia.tasks.seeded";
+
+function fromAgentTask(task: AgentTask): TaskItem {
+  return {
+    id: task.id,
+    title: task.title,
+    course: task.course,
+    due: task.due,
+    priority: task.priority,
+    done: task.done,
+    instructions: task.instructions,
+    estimatedTime: task.estimated_time,
+  };
+}
+
+function toAgentTask(task: TaskItem): Omit<AgentTask, "id"> {
+  return {
+    title: task.title,
+    course: task.course,
+    due: task.due,
+    priority: task.priority,
+    done: task.done,
+    instructions: task.instructions ?? "",
+    estimated_time: task.estimatedTime ?? "",
+  };
+}
 
 export type EmailItem = {
   id: number;
@@ -172,7 +236,7 @@ type CategoryFilter = "all" | EmailCategory;
 
 export default function DashboardPage() {
   const router = useRouter();
-  const [tasks, setTasks] = useState<TaskItem[]>(initialTasks);
+  const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [scheduleItems, setScheduleItems] = useState<ScheduleItem[]>([]);
   const [activeNav, setActiveNav] = useState("Tableau de bord");
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -240,6 +304,8 @@ export default function DashboardPage() {
 
   // Calendrier réel (aperçu du jour)
   const [todayEvents, setTodayEvents] = useState<CalendarEvent[]>([]);
+  // Incrémenté quand l'agent modifie le planning (changement de cours reçu par email)
+  const [planningVersion, setPlanningVersion] = useState(0);
   const [calendarPreviewError, setCalendarPreviewError] = useState("");
 
   function showToast(msg: string) {
@@ -287,6 +353,45 @@ export default function DashboardPage() {
     if (view && viewLabels[view]) {
       setActiveNav(viewLabels[view]);
     }
+    // Lien direct vers un email (ex. ouvert par l'assistant IA) : /?view=emails&email=UID
+    const emailParam = Number(new URLSearchParams(window.location.search).get("email"));
+    if (view === "emails" && Number.isInteger(emailParam) && emailParam > 0) {
+      setSelectedMailboxEmailId(emailParam);
+    }
+  }, []);
+
+  // Tâches persistées dans le backend (partagées avec l'assistant IA)
+  useEffect(() => {
+    let cancelled = false;
+    async function loadTasks() {
+      try {
+        let rows = await agentApi.tasks();
+        if (rows.length === 0 && !window.localStorage.getItem(TASKS_SEEDED_KEY)) {
+          // Premier lancement : on enregistre les tâches d'exemple une seule fois
+          window.localStorage.setItem(TASKS_SEEDED_KEY, "1");
+          rows = await Promise.all(initialTasks.map((task) => agentApi.createTask(toAgentTask(task))));
+        }
+        window.localStorage.setItem(TASKS_SEEDED_KEY, "1");
+        if (!cancelled) setTasks(rows.map(fromAgentTask));
+      } catch (error) {
+        console.error("Tâches indisponibles :", error);
+        if (!cancelled) {
+          setTasks(initialTasks);
+          showToast("Tâches non synchronisées : backend indisponible.");
+        }
+      }
+    }
+    void loadTasks();
+    agentApi
+      .associationEvents()
+      .then((rows) => {
+        if (cancelled || rows.length === 0) return;
+        setAssociationEvents([...rows.map(fromAgentAssociationEvent), ...REAL_ASSOCIATION_EVENTS]);
+      })
+      .catch((error) => console.error("Événements associatifs indisponibles :", error));
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -301,7 +406,7 @@ export default function DashboardPage() {
           error instanceof Error ? error.message : "Planning indisponible."
         )
       );
-  }, []);
+  }, [planningVersion]);
 
   // Détail de l'email sélectionné dans "Mes emails"
   useEffect(() => {
@@ -342,25 +447,37 @@ export default function DashboardPage() {
   }
 
   function toggleTask(id: number) {
+    const task = tasks.find((item) => item.id === id);
+    if (!task) return;
+    const done = !task.done;
     setTasks((current) =>
-      current.map((task) =>
-        task.id === id ? { ...task, done: !task.done } : task
-      )
+      current.map((item) => (item.id === id ? { ...item, done } : item))
     );
+    agentApi.updateTask(id, { done }).catch(() => {
+      setTasks((current) =>
+        current.map((item) => (item.id === id ? { ...item, done: !done } : item))
+      );
+      showToast("Impossible d'enregistrer la tâche.");
+    });
   }
 
   function deleteTask(id: number, e?: React.MouseEvent) {
     e?.stopPropagation();
-    setTasks((current) => current.filter((task) => task.id !== id));
-    showToast("Tâche supprimée avec succès.");
+    agentApi
+      .deleteTask(id)
+      .then(() => {
+        setTasks((current) => current.filter((task) => task.id !== id));
+        showToast("Tâche envoyée dans la corbeille (restaurable via l'assistant).");
+      })
+      .catch(() => showToast("Impossible de supprimer la tâche."));
   }
 
   function handleCreateTask(e: React.FormEvent) {
     e.preventDefault();
     if (!newTaskTitle.trim()) return;
 
-    const newTask: TaskItem = {
-      id: Date.now(),
+    const draft: TaskItem = {
+      id: 0,
       title: newTaskTitle.trim(),
       course: newTaskCourse.trim() || "Personnel",
       due: newTaskDue.trim() || "À planifier",
@@ -370,11 +487,17 @@ export default function DashboardPage() {
       estimatedTime: newTaskTime.trim() || "1h00",
     };
 
-    setTasks((prev) => [newTask, ...prev]);
-    setIsAddTaskModalOpen(false);
-    setNewTaskTitle("");
-    setNewTaskInstructions("");
-    showToast(`La tâche "${newTask.title}" a été ajoutée !`);
+    agentApi
+      .createTask(toAgentTask(draft))
+      .then((created) => {
+        const newTask = fromAgentTask(created);
+        setTasks((prev) => [newTask, ...prev]);
+        setIsAddTaskModalOpen(false);
+        setNewTaskTitle("");
+        setNewTaskInstructions("");
+        showToast(`La tâche "${newTask.title}" a été ajoutée !`);
+      })
+      .catch(() => showToast("Impossible d'enregistrer la tâche."));
   }
 
   function togglePlanningEvent(event: AssociationEvent) {
@@ -415,39 +538,28 @@ export default function DashboardPage() {
       return;
     }
 
-    const d = new Date(newEventDate);
-    const dayStr = !isNaN(d.getDate()) ? String(d.getDate()).padStart(2, "0") : "15";
-    const monthStr = !isNaN(d.getMonth())
-      ? d.toLocaleDateString("fr-FR", { month: "short" }).toUpperCase()
-      : "DÉC";
-
-    const newEv: AssociationEvent = {
-      id: Date.now(),
-      emailId: 0,
-      title: newEventTitle.trim(),
-      association: newEventAsso.trim(),
-      date: newEventDate,
-      fullDate: newEventDate,
-      day: dayStr,
-      month: monthStr,
-      time: newEventTime.trim() || "18:00 - 22:00",
-      place: newEventPlace.trim() || "Campus INSA Lyon",
-      category: newEventCategory,
-      badge: "Ajout étudiant",
-      sourceSubject: "Ajout manuel",
-      description: newEventDesc.trim() || "Événement associatif proposé par les étudiants.",
-      color: "bg-indigo-100 text-indigo-700 border-indigo-200",
-    };
-
-    setAssociationEvents((prev) => [newEv, ...prev]);
-    setIsAddEventModalOpen(false);
-    setNewEventTitle("");
-    setNewEventAsso("");
-    setNewEventDate("");
-    setNewEventTime("");
-    setNewEventPlace("");
-    setNewEventDesc("");
-    showToast("L'événement a bien été créé !");
+    agentApi
+      .createAssociationEvent({
+        title: newEventTitle.trim(),
+        association: newEventAsso.trim(),
+        event_date: /^\d{4}-\d{2}-\d{2}$/.test(newEventDate) ? newEventDate : null,
+        event_time: newEventTime.trim() || "18:00 - 22:00",
+        place: newEventPlace.trim() || "Campus INSA Lyon",
+        category: newEventCategory,
+        description: newEventDesc.trim() || "Événement associatif proposé par les étudiants.",
+      })
+      .then((created) => {
+        setAssociationEvents((prev) => [fromAgentAssociationEvent(created), ...prev]);
+        setIsAddEventModalOpen(false);
+        setNewEventTitle("");
+        setNewEventAsso("");
+        setNewEventDate("");
+        setNewEventTime("");
+        setNewEventPlace("");
+        setNewEventDesc("");
+        showToast("L'événement a bien été créé !");
+      })
+      .catch(() => showToast("Impossible d'enregistrer l'événement."));
   }
 
   const handleMarkAsRead = useCallback((id: number) => {
@@ -823,13 +935,13 @@ export default function DashboardPage() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    Date * (ex: 28 nov. 2026)
+                    Date *
                   </label>
                   <input
                     required
+                    type="date"
                     value={newEventDate}
                     onChange={(e) => setNewEventDate(e.target.value)}
-                    placeholder="Ex: 5 décembre 2026"
                     className="w-full h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 outline-none focus:border-purple-500 focus:bg-white transition"
                   />
                 </div>
@@ -1059,6 +1171,12 @@ export default function DashboardPage() {
         </header>
 
         <div className="mx-auto max-w-[1500px] space-y-7 p-4 sm:p-8">
+          {(activeNav === "Tableau de bord" || activeNav === "Mon planning") && (
+            <ScheduleChangeNotifications
+              onOpenPlanning={() => setActiveNav("Mon planning")}
+              onPlanningChanged={() => setPlanningVersion((v) => v + 1)}
+            />
+          )}
           {/* ============================================================== */}
           {/* VUE 1 : TABLEAU DE BORD                                        */}
           {/* ============================================================== */}
@@ -1570,7 +1688,7 @@ export default function DashboardPage() {
           {/* ============================================================== */}
           {activeNav === "Mon planning" && (
             <div className="space-y-6">
-              <CalendarView />
+              <CalendarView key={planningVersion} />
 
               <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">

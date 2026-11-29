@@ -39,6 +39,17 @@ services:
       DEFAULT_METEO_LATITUDE: ${DEFAULT_METEO_LATITUDE:-45.7719}
       DEFAULT_METEO_LONGITUDE: ${DEFAULT_METEO_LONGITUDE:-4.8902}
       COMMAND_GUILD_ID: ${COMMAND_GUILD_ID:-}
+      # Agent IA : lecture seule de la boîte mail + permissions
+      IMAP_HOST: ${IMAP_HOST:-}
+      IMAP_PORT: ${IMAP_PORT:-993}
+      IMAP_USER: ${IMAP_USER:-}
+      IMAP_PASSWORD: ${IMAP_PASSWORD:-}
+      AGENT_ALLOW_WRITE: ${AGENT_ALLOW_WRITE:-true}
+      AGENT_ALLOW_SENSITIVE: ${AGENT_ALLOW_SENSITIVE:-true}
+      # Détection des changements de cours dans les emails
+      SCHEDULE_WATCH_INTERVAL_MINUTES: ${SCHEDULE_WATCH_INTERVAL_MINUTES:-15}
+      AGENT_OWNER_ID: ${NEXT_PUBLIC_OWNER_ID:-1}
+      STUDENT_PROFILE: ${STUDENT_PROFILE:-}
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     healthcheck:
@@ -53,6 +64,7 @@ services:
       dockerfile: Dockerfile
       args:
         NEXT_PUBLIC_OWNER_ID: ${NEXT_PUBLIC_OWNER_ID:-1}
+        IMAP_USER: ${IMAP_USER:-}
     restart: unless-stopped
     depends_on:
       backend:

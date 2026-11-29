@@ -6,6 +6,8 @@ export type ChatMessage = {
 export type ChatResponse = {
     text: string;
     tool_calls: string[];
+    confirmations?: { id: string; tool: string; summary: string }[];
+    navigation?: { url: string; label: string } | null;
 };
 
 async function sendChatBody(body: object): Promise<ChatResponse> {

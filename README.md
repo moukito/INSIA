@@ -113,6 +113,73 @@ Exemple :
 curl.exe -H "X-Owner-ID: 1" http://127.0.0.1:8000/api/calendar/events
 ```
 
+## Agent IA de gestion
+
+L'assistant (`/assistant`, `POST /api/ai/chat`) est un agent connecté aux
+modules de l'application (code dans `backend/app/agent/`). Il dispose de 27
+outils : recherche globale, lecture du tableau de bord, navigation, CRUD
+générique (tâches, événements associatifs, catégories d'emails, brouillons),
+corbeille et restauration, emails (recherche, lecture intégrale, classement
+intelligent, archivage, brouillons de réponse), analyses, statistiques,
+permissions, historique, ainsi que les 7 outils calendrier existants.
+
+- **Boîte mail en lecture seule** : la boîte INSA (`partage.insa-lyon.fr`) est
+  lue en IMAP sans jamais être modifiée. Catégories, sous-catégories,
+  priorités, étiquettes, archives et corbeille sont stockées dans INSIA.
+- **Pas d'envoi d'email** : `send_email` crée uniquement un brouillon.
+- **Permissions** : lecture directe ; création, modification et mise en
+  corbeille selon `AGENT_ALLOW_WRITE`. Les suppressions définitives, les
+  suppressions calendrier et les suppressions de plus de 20 éléments
+  attendent une confirmation via le bouton « Confirmer » de l'assistant.
+  Le modèle ne peut pas confirmer à la place de l'utilisateur.
+- **Historique** : chaque action (succès, erreur, refus, attente) est journalisée
+  (`GET /api/agent/history`).
+
+| Méthode | Route | Rôle |
+|---|---|---|
+| `GET` | `/api/agent/tools` | Outils et niveau de permission |
+| `POST` | `/api/agent/tools/{nom}` | Exécuter un outil (`{"arguments": {...}}`) |
+| `GET` | `/api/agent/actions/pending` | Actions en attente de confirmation |
+| `POST` | `/api/agent/actions/{id}/confirm` · `/cancel` | Confirmer / annuler |
+| `GET/POST/PATCH/DELETE` | `/api/agent/tasks`, `/api/agent/association-events` | Données du tableau de bord |
+| `GET` | `/api/agent/emails/overlay` | Couche INSIA appliquée à la liste des emails |
+
+### Changements de cours reçus par email
+
+`backend/app/agent/schedule_changes.py` analyse les nouveaux emails toutes les
+`SCHEDULE_WATCH_INTERVAL_MINUTES` (15 par défaut, `0` pour désactiver) ou à la
+demande (« Analyser mes derniers emails », ou « Mets à jour mon planning » dans
+le chat). Le modèle extrait les annulations, reports, changements d'horaire, de
+salle, d'enseignant ou de modalité, les remplacements et les séances
+exceptionnelles, en s'appuyant sur le planning réel. Des règles dans le code
+décident ensuite :
+
+- **appliqué automatiquement** seulement si la modification est confirmée,
+  concerne ton groupe et vise un seul cours à venir qui correspond à l'email ;
+- **à confirmer** (bouton dans la notification) si c'est ambigu, contradictoire,
+  peu sûr ou si le groupe ne peut pas être vérifié ;
+- **ignoré** pour une proposition ou un sondage, un autre groupe ou un cours passé ;
+  les copies transférées, les emails déjà traités et les modifications déjà
+  présentes ne sont jamais appliqués deux fois ; l'email le plus récent l'emporte.
+
+Un cours annulé reste dans le planning avec le préfixe `[ANNULÉ]`. Chaque
+modification ajoute une note `[INSIA]` (email et citation) et garde un instantané
+avant/après, ce qui permet de l'expliquer et de l'annuler. Après une
+synchronisation ICS, qui réimporte l'emploi du temps officiel, les changements
+sont réappliqués et les anciens créneaux en doublon sont supprimés. Si le
+planning ne contient aucun cours importé, aucun email n'est consommé.
+`STUDENT_PROFILE` (ex. `3TC, groupe B`) aide à savoir si un email te concerne.
+
+Tests de l'agent (base PostgreSQL dédiée, boîte mail simulée) :
+
+```powershell
+docker compose exec db createdb -U insia insia_test
+docker run --rm --network insia_default -v ${PWD}/backend:/src -w /src `
+  -e UV_PROJECT_ENVIRONMENT=/tmp/venv `
+  -e TEST_DATABASE_URL=postgresql://insia:<mot_de_passe>@db:5432/insia_test `
+  ghcr.io/astral-sh/uv:python3.14-bookworm-slim uv run --extra test python -m pytest
+```
+
 ## Documentation et contribution
 
 - [Documentation technique](docs/README-technical.md) : architecture cible, conventions,
