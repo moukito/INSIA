@@ -1175,13 +1175,13 @@ export default function DashboardPage() {
         </header>
 
         <div className="mx-auto max-w-[1500px] space-y-7 p-4 sm:p-8">
-          {(activeNav === "Tableau de bord" || activeNav === "Mes tâches") && (
+          {activeNav === "Mes tâches" && (
             <EmailTaskNotifications
               onOpenTasks={() => setActiveNav("Mes tâches")}
               onTasksChanged={reloadTasks}
             />
           )}
-          {(activeNav === "Tableau de bord" || activeNav === "Mon planning") && (
+          {activeNav === "Mon planning" && (
             <ScheduleChangeNotifications
               onOpenPlanning={() => setActiveNav("Mon planning")}
               onPlanningChanged={() => setPlanningVersion((v) => v + 1)}
