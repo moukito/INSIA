@@ -6,16 +6,17 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
-from app.ai import ToolContext, create_calendar_tool_registry
+from app.agent import AgentToolRegistry
+from app.ai import ToolContext
 from app.ai.assistant import (
     AssistantError,
     AssistantService,
     create_openai_client,
 )
-from app.api.routes.calendar import get_service, owner_id
+from app.api.routes.agent import get_agent_registry
+from app.api.routes.calendar import owner_id
 from app.config import Settings
 from app.schemas.assistant import ChatRequest, ChatResponse
-from app.services import CalendarService
 
 router = APIRouter(prefix="/ai", tags=["ai"])
 
@@ -26,13 +27,15 @@ def get_settings() -> Settings:
 
 def get_assistant(
     settings: Annotated[Settings, Depends(get_settings)],
-    service: Annotated[CalendarService, Depends(get_service)],
+    registry: Annotated[AgentToolRegistry, Depends(get_agent_registry)],
 ) -> AssistantService:
+    from app.agent import AgentAssistant
+
     try:
         client = create_openai_client(settings.openai_api_key)
     except AssistantError as error:
         raise _assistant_error(error) from error
-    return AssistantService(client, create_calendar_tool_registry(service), settings)
+    return AgentAssistant(client, registry, settings)
 
 
 def _assistant_error(error: AssistantError) -> HTTPException:
@@ -45,6 +48,13 @@ def _assistant_error(error: AssistantError) -> HTTPException:
     )
 
 
+def _run_extras(assistant: AssistantService) -> dict[str, object]:
+    run = getattr(assistant.registry, "run", None)
+    if run is None:
+        return {}
+    return {"confirmations": run.confirmations, "navigation": run.navigation}
+
+
 @router.post("/chat", response_model=ChatResponse)
 async def chat(
     payload: ChatRequest,
@@ -55,7 +65,9 @@ async def chat(
         result = await assistant.chat(payload.messages(), ToolContext(owner_id=owner))
     except AssistantError as error:
         raise _assistant_error(error) from error
-    return ChatResponse(text=result.text, tool_calls=list(result.tool_calls))
+    return ChatResponse(
+        text=result.text, tool_calls=list(result.tool_calls), **_run_extras(assistant)
+    )
 
 
 @router.post("/chat/stream")
@@ -70,6 +82,9 @@ async def chat_stream(
                 payload.messages(), ToolContext(owner_id=owner)
             ):
                 yield f"data: {json.dumps(event)}\n\n"
+            extras = _run_extras(assistant)
+            if extras:
+                yield f"data: {json.dumps({'type': 'extras', **extras})}\n\n"
         except AssistantError as error:
             yield f"event: error\ndata: {json.dumps({'code': error.code, 'message': str(error)})}\n\n"
 

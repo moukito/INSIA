@@ -14,6 +14,9 @@ COPY . .
 
 ARG NEXT_PUBLIC_OWNER_ID=1
 ENV NEXT_PUBLIC_OWNER_ID=$NEXT_PUBLIC_OWNER_ID
+# next.config.ts inline IMAP_USER au build : il doit être fourni ici.
+ARG IMAP_USER=
+ENV IMAP_USER=$IMAP_USER
 
 RUN npm run build
 

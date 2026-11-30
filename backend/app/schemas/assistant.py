@@ -30,6 +30,19 @@ class ChatRequest(BaseModel):
         return [message.model_dump() for message in self.history or []]
 
 
+class PendingConfirmation(BaseModel):
+    id: str
+    tool: str
+    summary: str
+
+
+class Navigation(BaseModel):
+    url: str
+    label: str
+
+
 class ChatResponse(BaseModel):
     text: str
     tool_calls: list[str]
+    confirmations: list[PendingConfirmation] = []
+    navigation: Navigation | None = None
