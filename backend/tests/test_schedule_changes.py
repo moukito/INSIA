@@ -26,6 +26,12 @@ pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="TEST_DATABASE_URL not 
 NOW = dt.datetime(2026, 12, 1, 9, 0, tzinfo=TZ)  # Tuesday
 
 
+@pytest.fixture(autouse=True)
+def watch_started_before_test_emails(store, owner):
+    """The test emails "arrive" after the watch was activated (cursor at 0)."""
+    store.query("INSERT INTO agent_mail_cursor (owner_id, last_uid) VALUES (%s, 0) ON CONFLICT DO NOTHING", (owner,))
+
+
 def at(day: int, hour: int, minute: int = 0) -> dt.datetime:
     return dt.datetime(2026, 12, day, hour, minute, tzinfo=TZ)
 
@@ -336,3 +342,54 @@ def test_analysis_schema_is_strict():
 
     walk(ANALYSIS_SCHEMA)
     assert json.dumps(ANALYSIS_SCHEMA)
+
+
+@pytest.mark.asyncio
+async def test_first_scan_ignores_existing_mailbox_and_only_reads_new_emails(store, owner, planning):
+    _, calendar, events = planning
+    store.query("DELETE FROM agent_mail_cursor WHERE owner_id = %s", (owner,))  # watch never started
+    change = ProposedChange("cancellation", "Réseaux", [events["reseaux"].id], at(2, 8).isoformat(), confidence=0.95)
+    old = mail(61, "Annulation CM Réseaux", "Le CM de réseaux est annulé.")
+    watcher, analyzer = watcher_for(store, calendar, [old], {61: confirmed(change), 62: confirmed(change)})
+
+    first = await watcher.scan(owner)
+    assert first["emails_examined"] == 0 and analyzer.calls == []  # existing mailbox not analysed
+    assert watcher._cursor(owner) == 61  # noqa: SLF001
+
+    watcher.mail.emails[62] = mail(62, "Annulation CM Réseaux", "Le CM de réseaux de mercredi est annulé.")  # arrives
+    assert (await watcher.scan(owner))["emails_examined"] == 1 and analyzer.calls == [62]
+
+
+@pytest.mark.asyncio
+async def test_apply_adds_the_new_slot_when_no_course_matches_then_revert_removes_it(store, owner, planning):
+    _, calendar, _ = planning
+    change = ProposedChange("reschedule", "Anglais", [], None, at(10, 14).isoformat(), at(10, 16).isoformat(),
+                            new_location="Salle 12", confidence=0.9)
+    watcher, _ = watcher_for(store, calendar, [mail(71, "Cours d'anglais déplacé", "Le cours d'anglais aura lieu jeudi 10 à 14h")], {71: confirmed(change)})
+    record = (await watcher.scan(owner))["changes"][0]
+    assert record["status"] == "needs_confirmation" and record["new_slot"]["start_at"] == at(10, 14).isoformat()
+    before = len(calendar.list_events(owner, None, None))
+
+    applied = watcher.apply_change(owner, record["id"])
+    assert applied["status"] == "applied"
+    added = calendar.get_event(owner, applied["event_id"])
+    assert (added.title, added.start_at, added.end_at, added.location) == ("Anglais", at(10, 14), at(10, 16), "Salle 12")
+    assert len(calendar.list_events(owner, None, None)) == before + 1
+    assert record["pending_action_id"] not in {p["id"] for p in store.pending(owner)}
+    assert watcher.reconcile(owner) == {"reapplied": 0, "duplicates_removed": 0}
+
+    watcher.revert_change(owner, record["id"])
+    assert calendar.get_event(owner, applied["event_id"]) is None
+
+
+@pytest.mark.asyncio
+async def test_extra_session_without_end_time_is_added_with_default_duration(store, owner, planning):
+    _, calendar, _ = planning
+    change = ProposedChange("extra_session", "RUST", [], None, at(4, 8).isoformat(), None, new_location="TD E", confidence=0.88)
+    watcher, _ = watcher_for(store, calendar, [mail(72, "Cours de Rust ajouté", "Le cours de Rust a été ajouté vendredi à 8h")], {72: confirmed(change)})
+    record = (await watcher.scan(owner))["changes"][0]
+    assert record["status"] == "needs_confirmation"
+    applied = watcher.apply_change(owner, record["id"])
+    assert applied["status"] == "applied"
+    added = calendar.get_event(owner, applied["event_id"])
+    assert (added.start_at, added.end_at, added.location) == (at(4, 8), at(4, 10), "TD E")

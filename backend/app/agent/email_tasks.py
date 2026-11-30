@@ -387,6 +387,18 @@ class EmailTaskWatcher:
         rows = self.store.query("SELECT last_uid FROM agent_task_cursor WHERE owner_id = %s", (owner,))
         return int(rows[0]["last_uid"]) if rows else 0
 
+    async def _start_cursor(self, owner: int) -> int:
+        """Cursor of the last analysed email. On the very first scan it is set to
+        the newest email already in the mailbox, so only emails that arrive from
+        now on are analysed — never the existing mailbox."""
+        rows = self.store.query("SELECT last_uid FROM agent_task_cursor WHERE owner_id = %s", (owner,))
+        if rows:
+            return int(rows[0]["last_uid"])
+        latest = await self.mail.search(MailSearch(limit=1))
+        baseline = max((s.uid for s in latest), default=0)
+        self._set_cursor(owner, baseline)
+        return baseline
+
     def _set_cursor(self, owner: int, uid: int) -> None:
         self.store.query(
             "INSERT INTO agent_task_cursor (owner_id, last_uid) VALUES (%s, %s) ON CONFLICT (owner_id) "
@@ -446,9 +458,9 @@ class EmailTaskWatcher:
         return records
 
     async def scan(self, owner: int, *, days: int = 14, limit: int = 60) -> dict[str, Any]:
-        cursor = self._cursor(owner)
         since = (self.clock() - dt.timedelta(days=days)).date()
         try:
+            cursor = await self._start_cursor(owner)
             summaries = await self.mail.search(MailSearch(since=since, limit=300))
         except MailError as error:
             return {"error": str(error)}

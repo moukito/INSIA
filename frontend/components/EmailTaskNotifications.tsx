@@ -70,7 +70,7 @@ export function EmailTaskNotifications({ onOpenTasks, onTasksChanged }: Props) {
       setMessage(
         result.errors.length
           ? `Analyse interrompue : ${result.errors[0]}`
-          : `${result.emails_examined} nouvel(s) email(s) analysé(s) : ${created} tâche(s) créée(s), ${pending} à confirmer.`
+          : `${result.emails_examined} nouvel(s) email(s) reçu(s) analysé(s) : ${created} tâche(s) créée(s), ${pending} à confirmer.`
       );
       if (created) onTasksChanged();
     } catch (error) {
@@ -98,7 +98,7 @@ export function EmailTaskNotifications({ onOpenTasks, onTasksChanged }: Props) {
           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
         >
           {busy === "scan" ? <LoaderCircle size={14} className="animate-spin" /> : <MailSearch size={14} />}
-          Chercher des tâches dans mes emails
+          Vérifier les nouveaux emails
         </button>
       </div>
 

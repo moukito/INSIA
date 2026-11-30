@@ -68,6 +68,7 @@ export type ScheduleChange = {
     candidates: { id: number; title: string; start_at: string; location: string }[];
     before: { title: string; start_at: string; end_at: string; location: string } | null;
     after: { title: string; start_at: string; end_at: string; location: string } | null;
+    new_slot: { start_at: string; end_at: string | null; location: string } | null;
     seen_at: string | null;
 };
 
@@ -135,6 +136,11 @@ export const agentApi = {
             "schedule-changes/scan",
             {method: "POST", body: "{}"}
         ),
+    applyScheduleChange: (id: number, eventId?: number) =>
+        request<unknown>(`schedule-changes/${id}/apply`, {
+            method: "POST",
+            body: JSON.stringify(eventId ? {event_id: eventId} : {}),
+        }),
     dismissScheduleChange: (id: number) =>
         request<unknown>(`schedule-changes/${id}/dismiss`, {method: "POST", body: "{}"}),
     revertScheduleChange: (id: number) =>

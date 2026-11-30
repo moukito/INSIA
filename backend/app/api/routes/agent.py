@@ -184,6 +184,33 @@ async def schedule_changes_scan(owner: Owner, registry: Registry) -> Any:
     return await _tool(registry, owner, "scan_schedule_changes", {"days": None})
 
 
+class ApplyChangeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    event_id: int | None = None
+
+
+@router.post("/schedule-changes/{change_id}/apply")
+def schedule_change_apply(change_id: int, owner: Owner, registry: Registry, payload: ApplyChangeRequest | None = None) -> Any:
+    """Bouton « Appliquer » : le clic de l'utilisateur vaut confirmation.
+
+    Modifie le cours concerné (``event_id`` quand plusieurs cours étaient
+    possibles) ; si aucun cours ne correspond, ajoute au planning le nouveau
+    créneau annoncé par l'email."""
+    watcher = registry.watcher  # type: ignore[attr-defined]
+    event_id = payload.event_id if payload else None
+    try:
+        record = watcher.apply_change(owner, change_id, event_id)
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail={"code": "not_found", "message": str(error)}) from error
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail={"code": "invalid_arguments", "message": str(error)}) from error
+    watcher.store.log_action(owner, "apply_schedule_change", {"change_id": change_id, "event_id": event_id},
+                             "success" if record["status"] == "applied" else "error", record.get("explanation") or "")
+    if record["status"] != "applied":
+        raise HTTPException(status_code=409, detail={"code": "apply_failed", "message": record.get("explanation") or "Échec."})
+    return {"applied": True, "change": record}
+
+
 @router.post("/schedule-changes/{change_id}/{action}")
 async def schedule_change_action(change_id: int, action: str, owner: Owner, registry: Registry) -> Any:
     tools = {"dismiss": "dismiss_schedule_change", "revert": "revert_schedule_change"}

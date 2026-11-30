@@ -92,7 +92,7 @@ export function ScheduleChangeNotifications({ onOpenPlanning, onPlanningChanged 
           ? result.message ?? "Planning vide."
           : result.errors.length
           ? `Analyse interrompue : ${result.errors[0]}`
-          : `${result.emails_examined} nouvel(s) email(s) analysé(s) : ${applied} changement(s) appliqué(s), ${pending} à confirmer.`
+          : `${result.emails_examined} nouvel(s) email(s) reçu(s) analysé(s) : ${applied} changement(s) appliqué(s), ${pending} à confirmer.`
       );
       if (applied) onPlanningChanged?.();
     } catch (error) {
@@ -122,7 +122,7 @@ export function ScheduleChangeNotifications({ onOpenPlanning, onPlanningChanged 
           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
         >
           {busy === "scan" ? <LoaderCircle size={14} className="animate-spin" /> : <MailSearch size={14} />}
-          Analyser mes derniers emails
+          Vérifier les nouveaux emails
         </button>
       </div>
 
@@ -154,21 +154,45 @@ export function ScheduleChangeNotifications({ onOpenPlanning, onPlanningChanged 
                     </p>
                     {change.evidence && <p className="mt-1 text-xs italic text-slate-600">« {change.evidence} »</p>}
                     {(pending || failed) && <p className="mt-1 text-xs text-amber-800">{change.explanation}</p>}
-                    {pending && change.candidates.length > 1 && (
-                      <p className="mt-1 text-xs text-slate-600">
-                        Cours possibles : {change.candidates.map((c) => `${c.title} (${formatSlot(c.start_at)})`).join(" · ")}.
-                        Précise lequel à l&apos;assistant IA.
+                    {(pending || failed) && change.new_slot && (
+                      <p className="mt-1 text-xs text-slate-700">
+                        Nouveau créneau : {formatSlot(change.new_slot.start_at)}
+                        {change.new_slot.location ? ` · ${change.new_slot.location}` : ""}
                       </p>
                     )}
+                    {(pending || failed) && change.candidates.length > 1 && (
+                      <p className="mt-1 text-xs text-slate-600">Plusieurs cours possibles : choisis celui à modifier.</p>
+                    )}
                     <div className="mt-2 flex flex-wrap gap-2">
-                      {pending && change.pending_action_id && change.candidates.length <= 1 && (
+                      {(pending || failed) && change.candidates.length > 1 &&
+                        change.candidates.map((candidate) => (
+                          <button
+                            key={candidate.id}
+                            type="button"
+                            disabled={busy !== null}
+                            onClick={() =>
+                              void run(change.id, () => agentApi.applyScheduleChange(change.id, candidate.id), "Changement appliqué au planning.", true)
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                          >
+                            <Check size={13} /> Appliquer sur {candidate.title} ({formatSlot(candidate.start_at)})
+                          </button>
+                        ))}
+                      {(pending || failed) && change.candidates.length <= 1 && (change.candidates.length === 1 || change.new_slot) && (
                         <button
                           type="button"
                           disabled={busy !== null}
-                          onClick={() => void run(change.id, () => agentApi.confirm(change.pending_action_id!), "Changement appliqué au planning.", true)}
+                          onClick={() =>
+                            void run(
+                              change.id,
+                              () => agentApi.applyScheduleChange(change.id, change.candidates[0]?.id),
+                              change.candidates.length ? "Changement appliqué au planning." : "Nouveau créneau ajouté au planning.",
+                              true
+                            )
+                          }
                           className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
                         >
-                          <Check size={13} /> Appliquer
+                          <Check size={13} /> {change.candidates.length ? "Appliquer" : "Appliquer (ajouter au planning)"}
                         </button>
                       )}
                       {pending && (

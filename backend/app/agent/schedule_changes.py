@@ -47,6 +47,7 @@ CANCELLED_PREFIX = "[ANNULÉ] "
 NOTE_PREFIX = "[INSIA]"
 AUTO_APPLY_CONFIDENCE = 0.75
 START_TOLERANCE = dt.timedelta(minutes=20)
+DEFAULT_NEW_SLOT_DURATION = dt.timedelta(hours=2)
 MAX_EMAIL_AGE = dt.timedelta(days=45)
 
 CHANGE_TYPES = [
@@ -112,6 +113,17 @@ def _parse_dt(value: str | None, tz: ZoneInfo) -> dt.datetime | None:
 def _decorate(row: dict[str, Any]) -> dict[str, Any]:
     row["label"] = CHANGE_LABELS.get(row["change_type"], row["change_type"])
     row["status_label"] = STATUSES.get(row["status"], row["status"])
+    proposed = row.get("proposed") or {}
+    if isinstance(proposed, str):
+        try:
+            proposed = json.loads(proposed)
+        except ValueError:
+            proposed = {}
+    # New slot announced by the email (shown so the user can add it to the planning).
+    row["new_slot"] = (
+        {"start_at": proposed.get("new_start"), "end_at": proposed.get("new_end"), "location": proposed.get("new_location") or ""}
+        if proposed.get("new_start") else None
+    )
     return row
 
 
@@ -343,19 +355,13 @@ class ScheduleWatcher:
             f"SELECT * FROM agent_schedule_changes WHERE {' AND '.join(conditions)} ORDER BY created_at DESC LIMIT %s",
             (*params, limit),
         )
-        for row in rows:
-            row["label"] = CHANGE_LABELS.get(row["change_type"], row["change_type"])
-            row["status_label"] = STATUSES.get(row["status"], row["status"])
-        return rows
+        return [_decorate(row) for row in rows]
 
     def change(self, owner: int, change_id: int) -> dict[str, Any] | None:
         rows = self.store.query("SELECT * FROM agent_schedule_changes WHERE owner_id = %s AND id = %s", (owner, change_id))
         if not rows:
             return None
-        row = rows[0]
-        row["label"] = CHANGE_LABELS.get(row["change_type"], row["change_type"])
-        row["status_label"] = STATUSES.get(row["status"], row["status"])
-        return row
+        return _decorate(rows[0])
 
     def mark_seen(self, owner: int, ids: Sequence[int] | None = None) -> int:
         if ids:
@@ -473,6 +479,10 @@ class ScheduleWatcher:
             note += f"\nRemarque : {change.notes[:300]}"
         if change.change_type == "extra_session":
             start, end = _parse_dt(change.new_start, self.tz), _parse_dt(change.new_end, self.tz)
+            if start is None:
+                raise ValueError("l'email n'indique pas la date et l'heure de la séance")
+            if end is None or end <= start:
+                end = start + DEFAULT_NEW_SLOT_DURATION  # end time not given in the email
             return {
                 "title": change.course_name or "Cours exceptionnel", "course": change.course_name or "Cours exceptionnel",
                 "subject": "extra", "start_at": start, "end_at": end, "location": change.new_location or "",
@@ -571,8 +581,45 @@ class ScheduleWatcher:
                 raise LookupError("Cours introuvable.")
             record = self._set_status(owner, change_id, record["status"], None, event_id=event.id, event_uid=event.uid)
         if record["change_type"] != "extra_session" and not record.get("event_id"):
-            raise ValueError("Indique le cours concerné (event_id) : plusieurs ou aucun cours ne correspondent.")
-        return self._apply(owner, {**record, "explanation": "Appliqué après confirmation de l'utilisateur."})
+            if not record.get("new_slot"):
+                raise ValueError("Indique le cours concerné (event_id) : plusieurs ou aucun cours ne correspondent.")
+            result = self._add_new_slot(owner, record)
+        else:
+            result = self._apply(owner, {**record, "explanation": "Appliqué après confirmation de l'utilisateur."})
+        if record.get("pending_action_id") and result["status"] == "applied":
+            self.store.resolve_pending(owner, record["pending_action_id"], "confirmed")
+        return result
+
+    def _add_new_slot(self, owner: int, record: dict[str, Any]) -> dict[str, Any]:
+        """No existing course matches: add the new slot announced by the email to the planning."""
+        proposed = record["proposed"] or {}
+        start = _parse_dt(proposed.get("new_start"), self.tz)
+        if start is None:
+            raise ValueError("L'email n'indique pas de nouveau créneau à ajouter.")
+        end = _parse_dt(proposed.get("new_end"), self.tz)
+        if end is None or end <= start:
+            end = start + DEFAULT_NEW_SLOT_DURATION
+        name = proposed.get("replacement_course") or record.get("course_name") or "Cours"
+        stamp = self.clock().strftime("%d/%m/%Y %H:%M")
+        label = CHANGE_LABELS.get(record["change_type"], "Changement")
+        note = f"{NOTE_PREFIX} {stamp} — {label} : créneau ajouté d'après l'email « {record['email_subject']} » ({record['email_from']})."
+        if record.get("evidence"):
+            note += f"\n« {record['evidence'][:300]} »"
+        if proposed.get("new_teacher"):
+            note += f"\nEnseignant : {proposed['new_teacher']}"
+        if proposed.get("online_link"):
+            note += f"\n{proposed['online_link']}"
+        location = proposed.get("new_location") or ("Distanciel" if proposed.get("new_modality") == "distanciel" else "")
+        try:
+            created = self.calendar.create_event(owner, {
+                "title": name, "course": name, "subject": "extra", "start_at": start, "end_at": end,
+                "location": location, "description": note[:5000],
+            })
+        except (ValueError, TypeError) as error:
+            return self._set_status(owner, record["id"], "failed", f"Impossible d'ajouter le créneau : {error}")
+        return self._set_status(owner, record["id"], "applied", "Nouveau créneau ajouté au planning après confirmation de l'utilisateur.",
+                                event_id=created.id, event_uid=created.uid, before=None, after=_event_dict(created),
+                                applied_at=self.clock())
 
     def revert_change(self, owner: int, change_id: int) -> dict[str, Any]:
         record = self.change(owner, change_id)
@@ -580,7 +627,8 @@ class ScheduleWatcher:
             raise LookupError("Changement introuvable.")
         if record["status"] != "applied":
             raise ValueError("Seul un changement appliqué peut être annulé.")
-        if record["change_type"] == "extra_session":
+        if record["change_type"] == "extra_session" or not record.get("before"):
+            # The course was created from the email: removing it restores the planning.
             if record.get("event_id"):
                 self.calendar.delete_event(owner, record["event_id"])
         else:
@@ -612,7 +660,7 @@ class ScheduleWatcher:
             by_uid.setdefault(event.uid, []).append(event)
         reapplied = duplicates = 0
         for record in self.changes(owner, status="applied", limit=500):
-            if record["change_type"] == "extra_session" or not record.get("after") or not record.get("event_uid"):
+            if record["change_type"] == "extra_session" or not record.get("before") or not record.get("after") or not record.get("event_uid"):
                 continue
             after, before = record["after"], record["before"] or {}
             same_uid = by_uid.get(record["event_uid"], [])
@@ -656,6 +704,18 @@ class ScheduleWatcher:
     def _cursor(self, owner: int) -> int:
         rows = self.store.query("SELECT last_uid FROM agent_mail_cursor WHERE owner_id = %s", (owner,))
         return int(rows[0]["last_uid"]) if rows else 0
+
+    async def _start_cursor(self, owner: int) -> int:
+        """Cursor of the last analysed email. On the very first scan it is set to
+        the newest email already in the mailbox, so only emails that arrive from
+        now on are analysed — never the existing mailbox."""
+        rows = self.store.query("SELECT last_uid FROM agent_mail_cursor WHERE owner_id = %s", (owner,))
+        if rows:
+            return int(rows[0]["last_uid"])
+        latest = await self.mail.search(MailSearch(limit=1))
+        baseline = max((s.uid for s in latest), default=0)
+        self._set_cursor(owner, baseline)
+        return baseline
 
     def _set_cursor(self, owner: int, uid: int) -> None:
         self.store.query(
@@ -711,6 +771,10 @@ class ScheduleWatcher:
         )
 
     async def scan(self, owner: int, *, days: int = 14, limit: int = 60) -> dict[str, Any]:
+        try:
+            cursor = await self._start_cursor(owner)
+        except MailError as error:
+            return {"error": str(error)}
         if not self.has_course_planning(owner):
             # Without imported courses nothing can be matched: keep the emails
             # unprocessed so they are analysed once the timetable is imported.
@@ -719,7 +783,6 @@ class ScheduleWatcher:
                 "errors": [], "reconciliation": {"reapplied": 0, "duplicates_removed": 0},
                 "message": "Planning vide : importe ton emploi du temps (ICS) pour que les changements de cours puissent être appliqués.",
             }
-        cursor = self._cursor(owner)
         since = (self.clock() - dt.timedelta(days=days)).date()
         try:
             summaries = await self.mail.search(MailSearch(since=since, limit=300))

@@ -37,6 +37,11 @@ def found(*tasks, concerns="yes"):
     return TaskAnalysis(has_tasks=True, concerns_user=concerns, tasks=list(tasks))
 
 
+@pytest.fixture(autouse=True)
+def watch_started_before_test_emails(store, owner):
+    """The test emails "arrive" after the watch was activated (cursor at 0)."""
+    store.query("INSERT INTO agent_task_cursor (owner_id, last_uid) VALUES (%s, 0) ON CONFLICT DO NOTHING", (owner,))
+
 def task(title, due_at=None, **kwargs):
     values = {"kind": "assignment", "title": title, "instructions": "Déposer le PDF sur Moodle.", "due_at": due_at,
               "priority": "Normal", "course": "Réseaux", "estimated_time": "2h00", "confidence": 0.9, "evidence": "à rendre"}
@@ -187,3 +192,12 @@ def test_email_task_endpoints(store, owner):
         assert client.get("/api/agent/email-tasks?unseen=true", headers=headers).json() == []
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_first_scan_only_watches_emails_arriving_afterwards(store, owner):
+    store.query("DELETE FROM agent_task_cursor WHERE owner_id = %s", (owner,))
+    emails = [mail(81, "TP Réseaux à rendre", "Le compte rendu est à rendre jeudi.")]
+    watcher, analyzer = watcher_for(store, emails, {})
+    assert (await watcher.scan(owner))["emails_examined"] == 0
+    assert watcher._cursor(owner) == 81  # noqa: SLF001
